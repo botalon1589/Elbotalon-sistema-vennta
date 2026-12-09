@@ -31,7 +31,6 @@ button:disabled{opacity:.5}
 <button id="enter">Entrar</button>
 <p id="loginMsg"></p>
 </section>
-
 <div id="app" class="hidden">
 <section>
 <p id="user"></p>
@@ -65,202 +64,216 @@ button:disabled{opacity:.5}
 </div>
 <section><small id="status"></small></section>
 </main>
-
 <script>
 "use strict";
-
-// CAMBIA ESTOS DOS VALORES POR LOS DE TUS NOTAS
-const PROJECT_URL = "https://jsmyhulnveataegqivdh.supabase.co";
-const PUBLIC_KEY = "sb_publishable_z804Lp0wtJQX8591E7y2pQ_3nw2LaqE";
-
-const $ = id => document.getElementById(id);
-let token = "";
-let products = [];
-let busy = false;
+const PROJECT_URL="https://jsmyhulnveataegqivdh.supabase.co";
+const PUBLIC_KEY="sb_publishable_z804Lp0wtJQX8591E7y2pQ_3nw2LaqE";
+const $=id=>document.getElementById(id);
+let token="",products=[],busy=false;
 
 function msg(id,text,error=false){
-  $(id).textContent=text;
-  $(id).className=error?"error":"ok";
+ $(id).textContent=text;
+ $(id).className=error?"error":"ok";
 }
-function configured(){
-  return PROJECT_URL.startsWith("https://")
-    && PROJECT_URL.includes(".supabase.co")
-    && PUBLIC_KEY.startsWith("sb_publishable_");
-}
+
 async function api(path,method="GET",body=null,auth=true){
-  const headers={
-    "apikey":PUBLIC_KEY,
-    "Content-Type":"application/json"
-  };
-  if(auth&&token)headers.Authorization="Bearer "+token;
-  const options={method,headers};
-  if(body!==null)options.body=JSON.stringify(body);
-  let response;
-  try{
-    response=await fetch(PROJECT_URL+path,options);
-  }catch(e){
-    throw Error("Conexión fallida: "+e.message);
-  }
-  const raw=await response.text();
-  let data;
-  try{data=raw?JSON.parse(raw):null}
-  catch{throw Error("Respuesta inesperada HTTP "+response.status)}
-  if(!response.ok){
-    throw Error("HTTP "+response.status+": "+
-      (data?.message||data?.msg||data?.error_description||
-       data?.error||JSON.stringify(data)));
-  }
-  return data;
+ const headers={"apikey":PUBLIC_KEY,"Content-Type":"application/json"};
+ if(auth&&token)headers.Authorization="Bearer "+token;
+ const options={method,headers};
+ if(body!==null)options.body=JSON.stringify(body);
+ let response;
+ try{response=await fetch(PROJECT_URL+path,options)}
+ catch(e){throw Error("Conexión fallida: "+e.message)}
+ const raw=await response.text();
+ let data;
+ try{data=raw?JSON.parse(raw):null}
+ catch{throw Error("Respuesta inesperada HTTP "+response.status)}
+ if(!response.ok)throw Error("HTTP "+response.status+": "+
+ (data?.message||data?.msg||data?.error_description||
+ data?.error||JSON.stringify(data)));
+ return data;
 }
+
+function normalizeName(name){
+ return String(name||"").normalize("NFD")
+ .replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();
+}
+
+function productType(p){
+ const n=normalizeName(p.name);
+ if(n.includes("pool")||n.includes("billar"))return "pool";
+ if(n.includes("combo")&&(n.includes("cerveza")||n.includes("9")))
+ return "beerCombo";
+ if((n.includes("caja")||n.includes("paquete"))&&
+ (n.includes("cigarro")||n.includes("cigarrillo")))
+ return "cigaretteBox";
+ return "normal";
+}
+
+function componentFor(p){
+ const type=productType(p);
+ if(type==="pool")return {type,needed:0,component:null};
+ if(type==="normal")return {type,needed:1,component:p};
+ const matches=products.filter(x=>{
+  if(String(x.id)===String(p.id)||productType(x)!=="normal")return false;
+  const n=normalizeName(x.name);
+  if(type==="beerCombo")return n==="cerveza individual";
+  return (n.includes("cigarro")||n.includes("cigarrillo"))&&
+   !n.includes("caja")&&!n.includes("paquete");
+ });
+ return {type,needed:type==="beerCombo"?9:20,
+ component:matches.length===1?matches[0]:null};
+}
+
+function stockCheck(p,q){
+ const info=componentFor(p);
+ if(info.type==="pool")return {valid:true,message:"Servicio por hora"};
+ if(!info.component)return {valid:false,
+ message:"No se identificó un producto individual único. Revisar configuración."};
+ const needed=info.needed*q,stock=info.component.stock;
+ if(stock===null)return {valid:true,
+ message:"Inventario sin límite configurado"};
+ const available=Number(stock);
+ return {valid:Number.isFinite(available)&&available>=needed,
+ message:"Existencia individual: "+available+" | Unidades necesarias: "+needed};
+}
+
 async function login(){
-  if(!configured()){
-    msg("loginMsg","Falta configurar PROJECT_URL y PUBLIC_KEY.",true);
-    return;
-  }
-  $("enter").disabled=true;
-  try{
-    const data=await api(
-      "/auth/v1/token?grant_type=password",
-      "POST",
-      {email:$("email").value.trim(),password:$("password").value},
-      false
-    );
-    token=data.access_token;
-    if(!token)throw Error("No se recibió sesión.");
-    $("user").textContent="Usuario: "+$("email").value.trim();
-    $("password").value="";
-    $("login").classList.add("hidden");
-    $("app").classList.remove("hidden");
-    await loadProducts();
-    await loadSales();
-  }catch(e){
-    msg("loginMsg",e.message,true);
-  }finally{
-    $("enter").disabled=false;
-  }
+ $("enter").disabled=true;
+ try{
+  const data=await api("/auth/v1/token?grant_type=password","POST",
+  {email:$("email").value.trim(),password:$("password").value},false);
+  token=data.access_token;
+  if(!token)throw Error("No se recibió sesión.");
+  $("user").textContent="Usuario: "+$("email").value.trim();
+  $("password").value="";
+  $("login").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  await loadProducts();
+  await loadSales();
+ }catch(e){msg("loginMsg",e.message,true)}
+ finally{$("enter").disabled=false}
 }
+
 async function loadProducts(){
-  $("sell").disabled=true;
-  try{
-    const data=await api(
-      "/rest/v1/products?select=id,name,price_usd,stock,active&active=eq.true&order=name.asc"
-    );
-    products=Array.isArray(data)?data:[];
-    $("product").innerHTML="";
-    for(const p of products){
-      const o=document.createElement("option");
-      o.value=p.id;
-      o.textContent=p.name+" - $"+Number(p.price_usd).toFixed(2);
-      $("product").appendChild(o);
-    }
-    msg("saleMsg",products.length?
-      "Productos cargados.":"No hay productos disponibles.",
-      !products.length);
-    calculate();
-  }catch(e){
-    msg("saleMsg","Error de productos: "+e.message,true);
+ $("sell").disabled=true;
+ try{
+  const data=await api("/rest/v1/products?select=id,name,price_usd,stock,active&active=eq.true&order=name.asc");
+  products=Array.isArray(data)?data:[];
+  const previous=$("product").value;
+  $("product").innerHTML="";
+  for(const p of products){
+   const o=document.createElement("option");
+   o.value=p.id;
+   o.textContent=p.name+" - $"+Number(p.price_usd).toFixed(2);
+   $("product").appendChild(o);
   }
+  if(products.some(p=>String(p.id)===previous))$("product").value=previous;
+  msg("saleMsg",products.length?"Productos cargados.":"No hay productos disponibles.",!products.length);
+  calculate();
+ }catch(e){
+  products=[];
+  $("sell").disabled=true;
+  msg("saleMsg","Error de productos: "+e.message,true);
+ }
 }
+
 function selected(){
-  return products.find(p=>String(p.id)===$("product").value);
+ return products.find(p=>String(p.id)===$("product").value);
 }
+
 function calculate(){
-  const p=selected(),q=Number($("qty").value);
-  const valid=p&&Number.isInteger(q)&&q>0&&
-    Number(p.price_usd)>0&&
-    (p.stock===null||Number(p.stock)>=q);
-  $("sell").disabled=busy||!valid;
-  $("total").textContent="Total: $"+
-    (p&&q>0?(Number(p.price_usd)*q).toFixed(2):"0.00");
-  $("stock").textContent=p?
-    (p.stock===null?"Sin stock configurado":
-     "Existencia: "+p.stock):"";
+ const p=selected(),q=Number($("qty").value);
+ const quantityValid=Number.isInteger(q)&&q>0;
+ const price=Number(p?.price_usd);
+ const check=p&&quantityValid?stockCheck(p,q):{valid:false,message:""};
+ const valid=p&&quantityValid&&Number.isFinite(price)&&price>0&&check.valid;
+ $("sell").disabled=busy||!valid;
+ $("total").textContent="Total: $"+
+ (p&&quantityValid&&Number.isFinite(price)?(price*q).toFixed(2):"0.00");
+ $("stock").textContent=check.message;
 }
+
 async function sell(){
-  if(busy)return;
-  const p=selected(),q=Number($("qty").value);
-  const rate=Number($("rate").value);
-  if(!p||!Number.isInteger(q)||q<1){
-    msg("saleMsg","Cantidad inválida.",true);return;
-  }
-  if(!Number.isFinite(rate)||rate<=0){
-    msg("saleMsg","Introduce una tasa válida.",true);return;
-  }
-  busy=true;
-  $("sell").disabled=true;
+ if(busy)return;
+ const p=selected(),q=Number($("qty").value),rate=Number($("rate").value);
+ if(!p||!Number.isInteger(q)||q<1){
+  msg("saleMsg","Cantidad inválida.",true);return;
+ }
+ if(!Number.isFinite(rate)||rate<=0){
+  msg("saleMsg","Introduce una tasa válida.",true);return;
+ }
+ busy=true;
+ $("sell").disabled=true;
+ msg("saleMsg","Verificando inventario...");
+ try{
+  const rows=await api("/rest/v1/products?select=id,name,price_usd,stock,active&active=eq.true");
+  products=Array.isArray(rows)?rows:[];
+  const current=products.find(x=>String(x.id)===String(p.id));
+  if(!current)throw Error("Producto no disponible.");
+  const check=stockCheck(current,q);
+  if(!check.valid)throw Error("Inventario insuficiente o producto individual no identificado: "+check.message);
+  const price=Number(current.price_usd);
+  if(!Number.isFinite(price)||price<=0)throw Error("Precio inválido.");
+  const usd=Number((price*q).toFixed(2));
+  const bs=Number((usd*rate).toFixed(2));
   msg("saleMsg","Guardando venta...");
-  try{
-    const rows=await api(
-      "/rest/v1/products?select=id,name,price_usd,stock,active&id=eq."+
-      encodeURIComponent(p.id)
-    );
-    const current=rows[0];
-    if(!current||!current.active)throw Error("Producto no disponible.");
-    if(current.stock!==null&&Number(current.stock)<q)
-      throw Error("Inventario insuficiente.");
-    const price=Number(current.price_usd);
-    if(!Number.isFinite(price)||price<=0)
-      throw Error("Precio inválido.");
-    const usd=Number((price*q).toFixed(2));
-    const bs=Number((usd*rate).toFixed(2));
-    await api("/rest/v1/sales","POST",{
-      product_id:current.id,
-      product_name:current.name,
-      quantity:q,
-      unit_price_usd:price,
-      total_usd:usd,
-      total_bs:bs,
-      payment_method:$("method").value,
-      exchange_rate:rate
-    });
-    msg("saleMsg","Venta enviada a Supabase: $"+usd.toFixed(2));
-    $("qty").value=1;
-    await loadProducts();
-    await loadSales();
-  }catch(e){
-    msg("saleMsg","No se confirmó la venta: "+e.message,true);
-  }finally{
-    busy=false;
-    calculate();
-  }
+  await api("/rest/v1/sales","POST",{
+   product_id:current.id,
+   product_name:current.name,
+   quantity:q,
+   unit_price_usd:price,
+   total_usd:usd,
+   total_bs:bs,
+   payment_method:$("method").value,
+   exchange_rate:rate
+  });
+  $("qty").value=1;
+  await loadProducts();
+  await loadSales();
+  msg("saleMsg","Venta enviada a Supabase: $"+usd.toFixed(2));
+ }catch(e){
+  msg("saleMsg","No se confirmó la venta: "+e.message,true);
+ }finally{
+  busy=false;
+  calculate();
+ }
 }
+
 async function loadSales(){
-  try{
-    const rows=await api(
-      "/rest/v1/sales?select=created_at,product_name,quantity,total_usd,payment_method&order=created_at.desc&limit=30"
-    );
-    $("history").innerHTML="";
-    if(!rows.length){
-      $("history").textContent="Sin ventas visibles.";
-      return;
-    }
-    for(const s of rows){
-      const d=document.createElement("div");
-      d.className="sale";
-      d.textContent=new Date(s.created_at).toLocaleString("es-VE")+
-        " | "+s.product_name+" x "+s.quantity+
-        " | $"+Number(s.total_usd).toFixed(2)+
-        " | "+s.payment_method;
-      $("history").appendChild(d);
-    }
-  }catch(e){
-    $("history").textContent="Error al consultar ventas: "+e.message;
+ try{
+  const rows=await api("/rest/v1/sales?select=created_at,product_name,quantity,total_usd,payment_method&order=created_at.desc&limit=30");
+  $("history").innerHTML="";
+  if(!rows.length){
+   $("history").textContent="Sin ventas visibles.";return;
   }
+  for(const s of rows){
+   const d=document.createElement("div");
+   d.className="sale";
+   d.textContent=new Date(s.created_at).toLocaleString("es-VE")+
+   " | "+s.product_name+" x "+s.quantity+
+   " | $"+Number(s.total_usd).toFixed(2)+
+   " | "+s.payment_method;
+   $("history").appendChild(d);
+  }
+ }catch(e){
+  $("history").textContent="Error al consultar ventas: "+e.message;
+ }
 }
+
 $("enter").onclick=login;
 $("sell").onclick=sell;
 $("refresh").onclick=loadSales;
 $("product").onchange=calculate;
 $("qty").oninput=calculate;
 $("logout").onclick=()=>{
-  token="";
-  $("app").classList.add("hidden");
-  $("login").classList.remove("hidden");
-  msg("loginMsg","Sesión cerrada.");
+ token="";
+ products=[];
+ $("app").classList.add("hidden");
+ $("login").classList.remove("hidden");
+ msg("loginMsg","Sesión cerrada.");
 };
-$("status").textContent=configured()?
-  "Configuración lista para iniciar sesión.":
-  "Pendiente: dirección y clave pública de Supabase.";
+$("status").textContent="Configuración lista para iniciar sesión.";
 </script>
 </body>
 </html>
