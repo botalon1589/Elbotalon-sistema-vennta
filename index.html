@@ -81,12 +81,27 @@ function saveManual(){
 function selected(){return products.find(p=>String(p.id)===$("product").value)}
 function ruleFor(p){return RULES[Number(p.id)]||{stockId:Number(p.id),units:1}}
 function stockCheck(p,q){
- const rule=ruleFor(p);if(rule.service)return {valid:true,message:"Servicio por hora; no descuenta inventario"};
+ const rule=ruleFor(p);
+ if(rule.service){
+  return {valid:true,message:"Servicio: no descuenta inventario"};
+ }
  const item=products.find(x=>Number(x.id)===rule.stockId);
- if(!item)return {valid:false,message:"No se encontró el inventario base (ID "+rule.stockId+")."};
- const needed=rule.units*q,available=Number(item.stock);
- if(item.stock===null)return {valid:false,message:"Stock sin límite: requiere revisión; el trigger de Supabase podría rechazar la venta."};
- return {valid:Number.isFinite(available)&&available>=needed,message:"Existencia base: "+available+" | Unidades necesarias: "+needed};
+ if(!item){
+  return {valid:false,message:"No se encontró el inventario general (ID "+rule.stockId+")."};
+ }
+ if(item.stock===null || item.stock===undefined || item.stock===""){
+  return {valid:false,message:"No se pudo consultar el inventario. Revisar Supabase."};
+ }
+ const available=Number(item.stock);
+ const needed=rule.units*q;
+ if(!Number.isFinite(available)||available<0){
+  return {valid:false,message:"Inventario inválido. Revisar Supabase."};
+ }
+ const combos=Math.floor(available/rule.units);
+ return {
+  valid:available>=needed,
+  message:"Disponibles: "+combos+" | Inventario general: "+available+" unidades"
+ };
 }
 function isBs(){return $("method").value!=="Dólares en efectivo"}
 function calculate(){
