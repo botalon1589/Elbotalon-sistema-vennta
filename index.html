@@ -117,7 +117,7 @@ function componentFor(p){
  const matches=products.filter(x=>{
   if(String(x.id)===String(p.id)||productType(x)!=="normal")return false;
   const n=normalizeName(x.name);
-  if(type==="beerCombo")return n==="cerveza individual";
+  if(type==="beerCombo")return n.includes("cerveza individual");
   return (n.includes("cigarro")||n.includes("cigarrillo"))&&
    !n.includes("caja")&&!n.includes("paquete");
  });
