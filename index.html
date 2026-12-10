@@ -1,279 +1,157 @@
 <!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="es"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>El Botalón - Ventas</title>
 <style>
-body{font-family:Arial;background:#f4f6f8;margin:0;color:#18332c}
-header{background:#164b3c;color:white;padding:20px;text-align:center}
-main{max-width:650px;margin:auto;padding:15px}
-section{background:white;padding:18px;margin:15px 0;border-radius:12px}
-input,select,button{box-sizing:border-box;width:100%;padding:12px;margin:8px 0;font-size:16px}
-button{background:#176b54;color:white;border:0;border-radius:7px}
-button:disabled{opacity:.5}
-.hidden{display:none}
-.error{color:#b02020;white-space:pre-wrap}
-.ok{color:#176b54}
-.sale{padding:10px 0;border-bottom:1px solid #ddd}
-</style>
-</head>
-<body>
-<header>
-<h1>EL BOTALÓN</h1>
-<p>Sistema de ventas</p>
-</header>
-<main>
-<section id="login">
-<h2>Iniciar sesión</h2>
-<input id="email" type="email" placeholder="Correo">
-<input id="password" type="password" placeholder="Contraseña">
-<button id="enter">Entrar</button>
-<p id="loginMsg"></p>
-</section>
+body{font-family:Arial,sans-serif;background:#f4f6f8;margin:0;color:#18332c}header{background:#164b3c;color:white;padding:20px;text-align:center}
+main{max-width:650px;margin:auto;padding:15px}section{background:white;padding:18px;margin:15px 0;border-radius:12px}
+input,select,button{box-sizing:border-box;width:100%;padding:12px;margin:8px 0;font-size:16px}button{background:#176b54;color:white;border:0;border-radius:7px}
+button:disabled{opacity:.5}.hidden{display:none}.error{color:#b02020;white-space:pre-wrap}.ok{color:#176b54}.sale{padding:10px 0;border-bottom:1px solid #ddd}
+small{line-height:1.5}.muted{color:#586b64}
+</style></head><body><header><h1>EL BOTALÓN</h1><p>Sistema de ventas</p></header><main>
+<section id="login"><h2>Iniciar sesión</h2><input id="email" type="email" placeholder="Correo"><input id="password" type="password" placeholder="Contraseña"><button id="enter">Entrar</button><p id="loginMsg"></p></section>
 <div id="app" class="hidden">
-<section>
-<p id="user"></p>
-<button id="logout">Cerrar sesión</button>
-</section>
-<section>
-<h2>Registrar venta</h2>
-<label>Producto</label>
-<select id="product"></select>
-<label>Cantidad</label>
-<input id="qty" type="number" min="1" step="1" value="1">
-<label>Método de pago</label>
-<select id="method">
-<option>Dólares en efectivo</option>
-<option>Bolívares en efectivo</option>
-<option>Pago móvil</option>
-<option>Tarjeta</option>
-</select>
-<label>Tasa de cambio (Bs por USD)</label>
-<input id="rate" type="number" min=".01" step=".01" placeholder="Tasa">
-<h2 id="total">Total: $0.00</h2>
-<p id="stock"></p>
-<button id="sell" disabled>Cobrar y registrar</button>
-<p id="saleMsg"></p>
-</section>
-<section>
-<h2>Últimas ventas</h2>
-<button id="refresh">Actualizar ventas</button>
-<div id="history"></div>
-</section>
-</div>
-<section><small id="status"></small></section>
-</main>
+<section><p id="user"></p><button id="logout">Cerrar sesión</button></section>
+<section><h2>Tasa BCV</h2><p id="rateStatus" class="muted">Sin tasa verificada.</p>
+<button id="fetchRate">Consultar tasa</button>
+<details><summary>Introducir tasa manual (solo personal autorizado)</summary>
+<label>Tasa Bs por USD</label><input id="manualRate" type="number" min=".0001" step="any" placeholder="Ej. 300.50">
+<label>Fecha de vigencia indicada por el BCV</label><input id="manualDate" type="date">
+<button id="saveRate">Usar tasa manual</button>
+<small>La tasa manual NO se verifica con el BCV. Comprueba la cifra y la fecha en la fuente oficial antes de guardarla. Se almacena solo en este navegador.</small>
+</details></section>
+<section><h2>Registrar venta</h2><label>Producto</label><select id="product"></select><label>Cantidad</label><input id="qty" type="number" min="1" step="1" value="1">
+<label>Método de pago</label><select id="method"><option>Dólares en efectivo</option><option>Bolívares en efectivo</option><option>Pago móvil</option><option>Tarjeta</option></select>
+<h2 id="total">Total: $0.00</h2><h2 id="totalBs"></h2><p id="stock"></p>
+<button id="sell" disabled>Cobrar y registrar</button><p id="saleMsg"></p></section>
+<section><h2>Últimas ventas</h2><button id="refresh">Actualizar ventas</button><div id="history"></div></section></div>
+<section><small id="status"></small></section></main>
 <script>
 "use strict";
 const PROJECT_URL="https://jsmyhulnveataegqivdh.supabase.co";
 const PUBLIC_KEY="sb_publishable_z804Lp0wtJQX8591E7y2pQ_3nw2LaqE";
+/* CONFIGURACIÓN PENDIENTE: URL HTTPS de un endpoint propio que entregue
+   JSON {rate: número, effective_date:"YYYY-MM-DD", source:"BCV"}.
+   Debe obtener y verificar la tasa oficial en el servidor y permitir CORS.
+   Hasta configurarlo NO se afirma que haya actualización automática. */
+const BCV_RATE_ENDPOINT="";
 const $=id=>document.getElementById(id);
-let token="",products=[],busy=false;
-
-function msg(id,text,error=false){
- $(id).textContent=text;
- $(id).className=error?"error":"ok";
-}
-
+let token="",products=[],busy=false,rateInfo=null;
+const RULES={3:{stockId:2,units:9},17:{stockId:2,units:12},18:{stockId:2,units:36},19:{stockId:2,units:6},20:{stockId:2,units:36},15:{stockId:6,units:20},8:{service:true}};
+const fmt=n=>Number(n).toLocaleString("es-VE",{minimumFractionDigits:2,maximumFractionDigits:2});
+const todayVE=()=>new Intl.DateTimeFormat("en-CA",{timeZone:"America/Caracas",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+function msg(id,t,error=false){$(id).textContent=t;$(id).className=error?"error":"ok"}
 async function api(path,method="GET",body=null,auth=true){
  const headers={"apikey":PUBLIC_KEY,"Content-Type":"application/json"};
  if(auth&&token)headers.Authorization="Bearer "+token;
- const options={method,headers};
- if(body!==null)options.body=JSON.stringify(body);
- let response;
- try{response=await fetch(PROJECT_URL+path,options)}
- catch(e){throw Error("Conexión fallida: "+e.message)}
- const raw=await response.text();
- let data;
- try{data=raw?JSON.parse(raw):null}
- catch{throw Error("Respuesta inesperada HTTP "+response.status)}
- if(!response.ok)throw Error("HTTP "+response.status+": "+
- (data?.message||data?.msg||data?.error_description||
- data?.error||JSON.stringify(data)));
+ const options={method,headers};if(body!==null)options.body=JSON.stringify(body);
+ let r;try{r=await fetch(PROJECT_URL+path,options)}catch(e){throw Error("Conexión fallida: "+e.message)}
+ const raw=await r.text();let data;try{data=raw?JSON.parse(raw):null}catch{throw Error("Respuesta inesperada HTTP "+r.status)}
+ if(!r.ok)throw Error("HTTP "+r.status+": "+(data?.message||data?.msg||data?.error_description||data?.error||JSON.stringify(data)));
  return data;
 }
-
-function normalizeName(name){
- return String(name||"").normalize("NFD")
- .replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();
+function validDate(s){if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s)))return false;const d=new Date(s+"T12:00:00Z");return !isNaN(d)&&d.toISOString().slice(0,10)===s}
+function setRate(info){
+ rateInfo=info;try{localStorage.setItem("botalon_rate",JSON.stringify(info))}catch{}
+ renderRate();calculate();
 }
-
-function productType(p){
- const n=normalizeName(p.name);
- if(n.includes("pool")||n.includes("billar"))return "pool";
- if(n.includes("combo")&&(n.includes("cerveza")||n.includes("9")))
- return "beerCombo";
- if((n.includes("caja")||n.includes("paquete"))&&
- (n.includes("cigarro")||n.includes("cigarrillo")))
- return "cigaretteBox";
- return "normal";
+function renderRate(){
+ if(!rateInfo){msg("rateStatus","Sin tasa disponible. Los cobros en bolívares están bloqueados.",true);return}
+ const age=rateInfo.date===todayVE()?"Fecha de hoy":"Fecha distinta de hoy";
+ msg("rateStatus","1 USD = "+fmt(rateInfo.rate)+" Bs | Vigencia: "+rateInfo.date+" | "+(rateInfo.source==="auto"?"Fuente automática configurada":"MANUAL, NO VERIFICADA AUTOMÁTICAMENTE")+" | "+age,rateInfo.source!=="auto"||rateInfo.date!==todayVE());
 }
-
-function componentFor(p){
- const type=productType(p);
- if(type==="pool")return {type,needed:0,component:null};
- if(type==="normal")return {type,needed:1,component:p};
- const matches=products.filter(x=>{
-  if(String(x.id)===String(p.id)||productType(x)!=="normal")return false;
-  const n=normalizeName(x.name);
-  if(type==="beerCombo")return n.includes("cerveza individual");
-  return (n.includes("cigarro")||n.includes("cigarrillo"))&&
-   !n.includes("caja")&&!n.includes("paquete");
- });
- return {type,needed:type==="beerCombo"?9:20,
- component:matches.length===1?matches[0]:null};
+async function fetchRate(){
+ if(!BCV_RATE_ENDPOINT){renderRate();msg("status","Consulta automática pendiente: hay que configurar un endpoint verificado del BCV. Puedes introducir una tasa manual comprobada.",true);return}
+ $("fetchRate").disabled=true;
+ try{
+  const r=await fetch(BCV_RATE_ENDPOINT,{cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);
+  const data=await r.json();const rate=Number(data.rate),date=data.effective_date;
+  if(!Number.isFinite(rate)||rate<=0||!validDate(date)||data.source!=="BCV")throw Error("Formato de tasa inválido");
+  if(date>todayVE())throw Error("Fecha futura no válida");
+  setRate({rate,date,source:"auto"});
+  msg("status","Tasa recibida del endpoint configurado. Verifica que tu servidor consulte realmente al BCV.");
+ }catch(e){msg("status","No se pudo actualizar la tasa: "+e.message+". Se conserva la tasa anterior con su fecha.",true)}
+ finally{$("fetchRate").disabled=false}
 }
-
+function saveManual(){
+ const rate=Number($("manualRate").value),date=$("manualDate").value;
+ if(!Number.isFinite(rate)||rate<=0||!validDate(date)||date>todayVE()){msg("status","Tasa o fecha manual inválida.",true);return}
+ if(!confirm("¿Confirmas que verificaste esta tasa y fecha con el BCV? Se marcará como MANUAL."))return;
+ setRate({rate,date,source:"manual"});msg("status","Tasa manual guardada en este navegador. No se verificó automáticamente.");
+}
+function selected(){return products.find(p=>String(p.id)===$("product").value)}
+function ruleFor(p){return RULES[Number(p.id)]||{stockId:Number(p.id),units:1}}
 function stockCheck(p,q){
- const info=componentFor(p);
- if(info.type==="pool")return {valid:true,message:"Servicio por hora"};
- if(!info.component)return {valid:false,
- message:"No se identificó un producto individual único. Revisar configuración."};
- const needed=info.needed*q,stock=info.component.stock;
- if(stock===null)return {valid:true,
- message:"Inventario sin límite configurado"};
- const available=Number(stock);
- return {valid:Number.isFinite(available)&&available>=needed,
- message:"Existencia individual: "+available+" | Unidades necesarias: "+needed};
+ const rule=ruleFor(p);if(rule.service)return {valid:true,message:"Servicio por hora; no descuenta inventario"};
+ const item=products.find(x=>Number(x.id)===rule.stockId);
+ if(!item)return {valid:false,message:"No se encontró el inventario base (ID "+rule.stockId+")."};
+ const needed=rule.units*q,available=Number(item.stock);
+ if(item.stock===null)return {valid:false,message:"Stock sin límite: requiere revisión; el trigger de Supabase podría rechazar la venta."};
+ return {valid:Number.isFinite(available)&&available>=needed,message:"Existencia base: "+available+" | Unidades necesarias: "+needed};
 }
-
+function isBs(){return $("method").value!=="Dólares en efectivo"}
+function calculate(){
+ const p=selected(),q=Number($("qty").value),validQty=Number.isInteger(q)&&q>0;
+ const price=Number(p?.price_usd),usd=validQty&&Number.isFinite(price)?Math.round(price*q*100)/100:0;
+ const check=p&&validQty?stockCheck(p,q):{valid:false,message:"Cantidad inválida"};
+ const canBs=!isBs()||Boolean(rateInfo&&rateInfo.rate>0&&validDate(rateInfo.date)&&rateInfo.date<=todayVE());
+ $("total").textContent="Total: $"+fmt(usd);
+ $("totalBs").textContent=isBs()?(canBs?"A cobrar: "+fmt(Math.round(usd*rateInfo.rate*100)/100)+" Bs":"Sin tasa: cobro en Bs bloqueado"):"Pago en dólares";
+ $("stock").textContent=check.message;
+ $("sell").disabled=busy||!p||!validQty||!Number.isFinite(price)||price<=0||!check.valid||!canBs;
+}
 async function login(){
  $("enter").disabled=true;
  try{
-  const data=await api("/auth/v1/token?grant_type=password","POST",
-  {email:$("email").value.trim(),password:$("password").value},false);
-  token=data.access_token;
-  if(!token)throw Error("No se recibió sesión.");
-  $("user").textContent="Usuario: "+$("email").value.trim();
-  $("password").value="";
-  $("login").classList.add("hidden");
-  $("app").classList.remove("hidden");
-  await loadProducts();
-  await loadSales();
- }catch(e){msg("loginMsg",e.message,true)}
- finally{$("enter").disabled=false}
+  const data=await api("/auth/v1/token?grant_type=password","POST",{email:$("email").value.trim(),password:$("password").value},false);
+  token=data.access_token;if(!token)throw Error("No se recibió sesión.");
+  $("user").textContent="Usuario: "+$("email").value.trim();$("password").value="";
+  $("login").classList.add("hidden");$("app").classList.remove("hidden");
+  await loadProducts();await loadSales();await fetchRate();
+ }catch(e){msg("loginMsg",e.message,true)}finally{$("enter").disabled=false}
 }
-
 async function loadProducts(){
  $("sell").disabled=true;
  try{
   const data=await api("/rest/v1/products?select=id,name,price_usd,stock,active&active=eq.true&order=name.asc");
-  products=Array.isArray(data)?data:[];
-  const previous=$("product").value;
-  $("product").innerHTML="";
-  for(const p of products){
-   const o=document.createElement("option");
-   o.value=p.id;
-   o.textContent=p.name+" - $"+Number(p.price_usd).toFixed(2);
-   $("product").appendChild(o);
-  }
+  products=Array.isArray(data)?data:[];const previous=$("product").value;$("product").innerHTML="";
+  for(const p of products){const o=document.createElement("option");o.value=p.id;o.textContent=p.name+" - $"+fmt(p.price_usd);$("product").appendChild(o)}
   if(products.some(p=>String(p.id)===previous))$("product").value=previous;
-  msg("saleMsg",products.length?"Productos cargados.":"No hay productos disponibles.",!products.length);
-  calculate();
- }catch(e){
-  products=[];
-  $("sell").disabled=true;
-  msg("saleMsg","Error de productos: "+e.message,true);
- }
+  msg("saleMsg",products.length?"Productos cargados.":"No hay productos disponibles.",!products.length);calculate();
+ }catch(e){products=[];$("sell").disabled=true;msg("saleMsg","Error de productos: "+e.message,true)}
 }
-
-function selected(){
- return products.find(p=>String(p.id)===$("product").value);
-}
-
-function calculate(){
- const p=selected(),q=Number($("qty").value);
- const quantityValid=Number.isInteger(q)&&q>0;
- const price=Number(p?.price_usd);
- const check=p&&quantityValid?stockCheck(p,q):{valid:false,message:""};
- const valid=p&&quantityValid&&Number.isFinite(price)&&price>0&&check.valid;
- $("sell").disabled=busy||!valid;
- $("total").textContent="Total: $"+
- (p&&quantityValid&&Number.isFinite(price)?(price*q).toFixed(2):"0.00");
- $("stock").textContent=check.message;
-}
-
 async function sell(){
- if(busy)return;
- const p=selected(),q=Number($("qty").value),rate=Number($("rate").value);
- if(!p||!Number.isInteger(q)||q<1){
-  msg("saleMsg","Cantidad inválida.",true);return;
- }
- if(!Number.isFinite(rate)||rate<=0){
-  msg("saleMsg","Introduce una tasa válida.",true);return;
- }
- busy=true;
- $("sell").disabled=true;
- msg("saleMsg","Verificando inventario...");
+ if(busy)return;const id=$("product").value,q=Number($("qty").value),method=$("method").value;
+ if(!Number.isInteger(q)||q<1){msg("saleMsg","Cantidad inválida.",true);return}
+ if(isBs()&&(!rateInfo||!Number.isFinite(rateInfo.rate)||rateInfo.rate<=0)){msg("saleMsg","No hay tasa para cobrar en bolívares.",true);return}
+ busy=true;calculate();msg("saleMsg","Verificando inventario...");
  try{
   const rows=await api("/rest/v1/products?select=id,name,price_usd,stock,active&active=eq.true");
   products=Array.isArray(rows)?rows:[];
-  const current=products.find(x=>String(x.id)===String(p.id));
-  if(!current)throw Error("Producto no disponible.");
-  const check=stockCheck(current,q);
-  if(!check.valid)throw Error("Inventario insuficiente o producto individual no identificado: "+check.message);
-  const price=Number(current.price_usd);
-  if(!Number.isFinite(price)||price<=0)throw Error("Precio inválido.");
-  const usd=Number((price*q).toFixed(2));
-  const bs=Number((usd*rate).toFixed(2));
+  const current=products.find(x=>String(x.id)===id);if(!current)throw Error("Producto no disponible.");
+  const check=stockCheck(current,q);if(!check.valid)throw Error(check.message);
+  const price=Number(current.price_usd);if(!Number.isFinite(price)||price<=0)throw Error("Precio inválido.");
+  const usd=Math.round(price*q*100)/100;
+  // Para dólares se guarda tasa 1 y equivalente numérico; no se presenta como tasa BCV.
+  const rate=isBs()?rateInfo.rate:1,bs=isBs()?Math.round(usd*rate*100)/100:0;
   msg("saleMsg","Guardando venta...");
-  await api("/rest/v1/sales","POST",{
-   product_id:current.id,
-   product_name:current.name,
-   quantity:q,
-   unit_price_usd:price,
-   total_usd:usd,
-   total_bs:bs,
-   payment_method:$("method").value,
-   exchange_rate:rate
-  });
-  $("qty").value=1;
-  await loadProducts();
-  await loadSales();
-  msg("saleMsg","Venta enviada a Supabase: $"+usd.toFixed(2));
- }catch(e){
-  msg("saleMsg","No se confirmó la venta: "+e.message,true);
- }finally{
-  busy=false;
-  calculate();
- }
+  await api("/rest/v1/sales","POST",{product_id:current.id,product_name:current.name,quantity:q,
+   unit_price_usd:price,total_usd:usd,total_bs:bs,payment_method:method,exchange_rate:rate});
+  $("qty").value=1;await loadProducts();await loadSales();
+  msg("saleMsg","Venta registrada: $"+fmt(usd)+(isBs()?" / "+fmt(bs)+" Bs":"")+".");
+ }catch(e){msg("saleMsg","No se confirmó la venta: "+e.message,true)}
+ finally{busy=false;calculate()}
 }
-
 async function loadSales(){
  try{
   const rows=await api("/rest/v1/sales?select=created_at,product_name,quantity,total_usd,payment_method&order=created_at.desc&limit=30");
-  $("history").innerHTML="";
-  if(!rows.length){
-   $("history").textContent="Sin ventas visibles.";return;
-  }
-  for(const s of rows){
-   const d=document.createElement("div");
-   d.className="sale";
-   d.textContent=new Date(s.created_at).toLocaleString("es-VE")+
-   " | "+s.product_name+" x "+s.quantity+
-   " | $"+Number(s.total_usd).toFixed(2)+
-   " | "+s.payment_method;
-   $("history").appendChild(d);
-  }
- }catch(e){
-  $("history").textContent="Error al consultar ventas: "+e.message;
- }
+  $("history").innerHTML="";if(!rows.length){$("history").textContent="Sin ventas visibles.";return}
+  for(const s of rows){const d=document.createElement("div");d.className="sale";d.textContent=new Date(s.created_at).toLocaleString("es-VE")+" | "+s.product_name+" x "+s.quantity+" | $"+fmt(s.total_usd)+" | "+s.payment_method;$("history").appendChild(d)}
+ }catch(e){$("history").textContent="Error al consultar ventas: "+e.message}
 }
-
-$("enter").onclick=login;
-$("sell").onclick=sell;
-$("refresh").onclick=loadSales;
-$("product").onchange=calculate;
-$("qty").oninput=calculate;
-$("logout").onclick=()=>{
- token="";
- products=[];
- $("app").classList.add("hidden");
- $("login").classList.remove("hidden");
- msg("loginMsg","Sesión cerrada.");
-};
-$("status").textContent="Configuración lista para iniciar sesión.";
-</script>
-</body>
-</html>
+$("enter").onclick=login;$("sell").onclick=sell;$("refresh").onclick=loadSales;
+$("product").onchange=calculate;$("qty").oninput=calculate;$("method").onchange=calculate;
+$("fetchRate").onclick=fetchRate;$("saveRate").onclick=saveManual;
+$("logout").onclick=()=>{token="";products=[];$("app").classList.add("hidden");$("login").classList.remove("hidden");msg("loginMsg","Sesión cerrada.")};
+try{const saved=JSON.parse(localStorage.getItem("botalon_rate")||"null");if(saved&&Number.isFinite(saved.rate)&&saved.rate>0&&validDate(saved.date)&&saved.date<=todayVE())rateInfo=saved}catch{}
+$("manualDate").value=todayVE();renderRate();$("status").textContent="Configuración lista. La consulta automática BCV requiere configurar un endpoint verificado.";
+</script></body></html>
