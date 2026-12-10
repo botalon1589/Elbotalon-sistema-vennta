@@ -121,6 +121,16 @@ function componentFor(p){
   return (n.includes("cigarro")||n.includes("cigarrillo"))&&
    !n.includes("caja")&&!n.includes("paquete");
  });
+ console.log("DIAGNOSTICO COMBO", {
+  producto: p.name,
+  tipo: type,
+  coincidencias: matches.length,
+  encontrados: matches.map(x => ({
+    nombre: x.name,
+    existencia: x.stock,
+    id: x.id
+  }))
+});
  return {type,needed:type==="beerCombo"?9:20,
  component:matches.length===1?matches[0]:null};
 }
