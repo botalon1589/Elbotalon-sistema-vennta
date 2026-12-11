@@ -13,7 +13,7 @@ small{line-height:1.5}.muted{color:#586b64}
 <section><p id="user"></p><button id="logout">Cerrar sesión</button></section>
 <section><h2>Tasa BCV</h2><p id="rateStatus" class="muted">Sin tasa verificada.</p>
 <button id="fetchRate">Consultar tasa</button>
-<details><summary>Introducir tasa manual (solo personal autorizado)</summary>
+<details><summary>Introducir tasa manual (administrador y cajera)</summary>
 <label>Tasa Bs por USD</label><input id="manualRate" type="number" min=".0001" step="any" placeholder="Ej. 300.50">
 <label>Fecha de vigencia indicada por el BCV</label><input id="manualDate" type="date">
 <button id="saveRate">Usar tasa manual</button>
@@ -30,11 +30,9 @@ small{line-height:1.5}.muted{color:#586b64}
 "use strict";
 const PROJECT_URL="https://jsmyhulnveataegqivdh.supabase.co";
 const PUBLIC_KEY="sb_publishable_z804Lp0wtJQX8591E7y2pQ_3nw2LaqE";
-/* CONFIGURACIÓN PENDIENTE: URL HTTPS de un endpoint propio que entregue
-   JSON {rate: número, effective_date:"YYYY-MM-DD", source:"BCV"}.
-   Debe obtener y verificar la tasa oficial en el servidor y permitir CORS.
-   Hasta configurarlo NO se afirma que haya actualización automática. */
-const BCV_RATE_ENDPOINT="";
+/* Fuente independiente NO oficial. Reproduce tasas publicadas por el BCV.
+   Verificar con https://www.bcv.org.ve/ antes de cobrar. */
+const BCV_RATE_ENDPOINT="https://bcv.today/api/v1/rate.json";
 const $=id=>document.getElementById(id);
 let token="",products=[],busy=false,rateInfo=null,isAdmin=false;
 const RULES={3:{stockId:2,units:9},17:{stockId:2,units:12},18:{stockId:2,units:36},19:{stockId:2,units:6},20:{stockId:2,units:36},15:{stockId:6,units:20},8:{service:true}};
@@ -57,21 +55,32 @@ function setRate(info){
 }
 function renderRate(){
  if(!rateInfo){msg("rateStatus","Sin tasa disponible. Los cobros en bolívares están bloqueados.",true);return}
- const age=rateInfo.date===todayVE()?"Fecha de hoy":"Fecha distinta de hoy";
- msg("rateStatus","1 USD = "+fmt(rateInfo.rate)+" Bs | Vigencia: "+rateInfo.date+" | "+(rateInfo.source==="auto"?"Fuente automática configurada":"MANUAL, NO VERIFICADA AUTOMÁTICAMENTE")+" | "+age,rateInfo.source!=="auto"||rateInfo.date!==todayVE());
+ const age=rateInfo.date===todayVE()?"Fecha de vigencia de hoy":"Vigencia: "+rateInfo.date;
+ const source=rateInfo.source==="auto"?"Automática (BCV Today, servicio NO oficial)":"MANUAL (sin verificación automática)";
+ msg("rateStatus","1 USD = "+fmt(rateInfo.rate)+" Bs | "+age+" | "+source,rateInfo.source!=="auto"||rateInfo.date!==todayVE());
 }
 async function fetchRate(){
- if(!BCV_RATE_ENDPOINT){renderRate();msg("status","Consulta automática pendiente: hay que configurar un endpoint verificado del BCV. Puedes introducir una tasa manual comprobada.",true);return}
  $("fetchRate").disabled=true;
+ msg("status","Consultando la tasa publicada...");
  try{
-  const r=await fetch(BCV_RATE_ENDPOINT,{cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);
-  const data=await r.json();const rate=Number(data.rate),date=data.effective_date;
-  if(!Number.isFinite(rate)||rate<=0||!validDate(date)||data.source!=="BCV")throw Error("Formato de tasa inválido");
-  if(date>todayVE())throw Error("Fecha futura no válida");
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),12000);
+  let r;
+  try{r=await fetch(BCV_RATE_ENDPOINT,{cache:"no-cache",signal:controller.signal})}
+  finally{clearTimeout(timeout)}
+  if(!r.ok)throw Error("HTTP "+r.status);
+  const data=await r.json();
+  const rate=Number(data.USD),date=data.effective_date;
+  if(!Number.isFinite(rate)||rate<=0||!validDate(date))throw Error("La fuente no devolvió una tasa y fecha válidas");
+  if(date>todayVE())throw Error("La tasa recibida todavía no está vigente");
+  const ageDays=Math.floor((Date.parse(todayVE()+"T12:00:00Z")-Date.parse(date+"T12:00:00Z"))/86400000);
+  if(ageDays>7)throw Error("La tasa tiene más de 7 días; comprueba la vigencia manualmente");
   setRate({rate,date,source:"auto"});
-  msg("status","Tasa recibida del endpoint configurado. Verifica que tu servidor consulte realmente al BCV.");
- }catch(e){msg("status","No se pudo actualizar la tasa: "+e.message+". Se conserva la tasa anterior con su fecha.",true)}
- finally{$("fetchRate").disabled=false}
+  msg("status","Tasa obtenida de BCV Today (tercero NO oficial). Vigencia: "+date+". Confirma con el BCV antes de cobrar.");
+ }catch(e){
+  msg("status","No se pudo consultar la tasa automática: "+e.message+". Comprueba la tasa y usa la opción manual si hace falta.",true);
+  renderRate();
+ }finally{$("fetchRate").disabled=false}
 }
 function saveManual(){
  const rate=Number($("manualRate").value),date=$("manualDate").value;
@@ -219,5 +228,5 @@ $("product").onchange=calculate;$("qty").oninput=calculate;$("method").onchange=
 $("adminRefresh").onclick=loadAdmin;$("inventorySave").onclick=saveInventory;$("fetchRate").onclick=fetchRate;$("saveRate").onclick=saveManual;
 $("logout").onclick=()=>{token="";products=[];isAdmin=false;$("adminPanel").classList.add("hidden");$("app").classList.add("hidden");$("login").classList.remove("hidden");msg("loginMsg","Sesión cerrada.")};
 try{const saved=JSON.parse(localStorage.getItem("botalon_rate")||"null");if(saved&&Number.isFinite(saved.rate)&&saved.rate>0&&validDate(saved.date)&&saved.date<=todayVE())rateInfo=saved}catch{}
-$("manualDate").value=todayVE();renderRate();$("status").textContent="Configuración lista. La consulta automática BCV requiere configurar un endpoint verificado.";
+$("manualDate").value=todayVE();renderRate();$("status").textContent="Configuración lista. La tasa automática utiliza BCV Today (fuente independiente, no oficial).";
 </script></body></html>
