@@ -23,6 +23,7 @@ small{line-height:1.5}.muted{color:#586b64}
 <label>Método de pago</label><select id="method"><option>Dólares en efectivo</option><option>Bolívares en efectivo</option><option>Pago móvil</option><option>Tarjeta</option></select>
 <h2 id="total">Total: $0.00</h2><h2 id="totalBs"></h2><p id="stock"></p>
 <button id="sell" disabled>Cobrar y registrar</button><p id="saleMsg"></p></section>
+<section id="adminPanel" class="hidden"><h2>Panel de administrador</h2><p id="adminMsg" class="muted"></p><button id="adminRefresh">Actualizar resumen</button><h3>Ventas de hoy (hora de Venezuela)</h3><div id="dailySummary"></div><h3>Inventario</h3><div id="inventorySummary"></div><label>Producto base a actualizar</label><select id="adminProduct"></select><label>Movimiento</label><select id="inventoryMode"><option value="add">Agregar unidades recibidas</option><option value="set">Establecer existencia física</option></select><label>Unidades</label><input id="inventoryQty" type="number" min="0" step="1" placeholder="Cantidad"><button id="inventorySave">Guardar inventario</button><p id="inventoryMsg"></p><small>Solo se editan existencias de productos base. Los combos comparten el inventario de cerveza ID 2. La autorización definitiva depende de las políticas RLS de Supabase.</small></section>
 <section><h2>Últimas ventas</h2><button id="refresh">Actualizar ventas</button><div id="history"></div></section></div>
 <section><small id="status"></small></section></main>
 <script>
@@ -35,7 +36,7 @@ const PUBLIC_KEY="sb_publishable_z804Lp0wtJQX8591E7y2pQ_3nw2LaqE";
    Hasta configurarlo NO se afirma que haya actualización automática. */
 const BCV_RATE_ENDPOINT="";
 const $=id=>document.getElementById(id);
-let token="",products=[],busy=false,rateInfo=null;
+let token="",products=[],busy=false,rateInfo=null,isAdmin=false;
 const RULES={3:{stockId:2,units:9},17:{stockId:2,units:12},18:{stockId:2,units:36},19:{stockId:2,units:6},20:{stockId:2,units:36},15:{stockId:6,units:20},8:{service:true}};
 const fmt=n=>Number(n).toLocaleString("es-VE",{minimumFractionDigits:2,maximumFractionDigits:2});
 const todayVE=()=>new Intl.DateTimeFormat("en-CA",{timeZone:"America/Caracas",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
@@ -81,27 +82,12 @@ function saveManual(){
 function selected(){return products.find(p=>String(p.id)===$("product").value)}
 function ruleFor(p){return RULES[Number(p.id)]||{stockId:Number(p.id),units:1}}
 function stockCheck(p,q){
- const rule=ruleFor(p);
- if(rule.service){
-  return {valid:true,message:"Servicio: no descuenta inventario"};
- }
+ const rule=ruleFor(p);if(rule.service)return {valid:true,message:"Servicio por hora; no descuenta inventario"};
  const item=products.find(x=>Number(x.id)===rule.stockId);
- if(!item){
-  return {valid:false,message:"No se encontró el inventario general (ID "+rule.stockId+")."};
- }
- if(item.stock===null || item.stock===undefined || item.stock===""){
-  return {valid:false,message:"No se pudo consultar el inventario. Revisar Supabase."};
- }
- const available=Number(item.stock);
- const needed=rule.units*q;
- if(!Number.isFinite(available)||available<0){
-  return {valid:false,message:"Inventario inválido. Revisar Supabase."};
- }
- const combos=Math.floor(available/rule.units);
- return {
-  valid:available>=needed,
-  message:"Disponibles: "+combos+" | Inventario general: "+available+" unidades"
- };
+ if(!item)return {valid:false,message:"No se encontró el inventario base (ID "+rule.stockId+")."};
+ const needed=rule.units*q,available=Number(item.stock);
+ if(item.stock===null)return {valid:false,message:"Stock sin límite: requiere revisión; el trigger de Supabase podría rechazar la venta."};
+ return {valid:Number.isFinite(available)&&available>=needed,message:"Existencia base: "+available+" | Unidades necesarias: "+needed};
 }
 function isBs(){return $("method").value!=="Dólares en efectivo"}
 function calculate(){
@@ -121,8 +107,73 @@ async function login(){
   token=data.access_token;if(!token)throw Error("No se recibió sesión.");
   $("user").textContent="Usuario: "+$("email").value.trim();$("password").value="";
   $("login").classList.add("hidden");$("app").classList.remove("hidden");
-  await loadProducts();await loadSales();await fetchRate();
+  await loadProducts();await loadSales();await loadRole();await fetchRate();
  }catch(e){msg("loginMsg",e.message,true)}finally{$("enter").disabled=false}
+}
+async function loadRole(){
+ isAdmin=false;$('adminPanel').classList.add('hidden');
+ try{
+  const payload=JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));
+  const userId=payload.sub;
+  if(!userId)throw Error('No se identificó el usuario');
+  const roles=await api('/rest/v1/user_roles?select=role&user_id=eq.'+encodeURIComponent(userId));
+  isAdmin=Array.isArray(roles)&&roles.some(r=>r.role==='admin');
+  if(isAdmin){$('adminPanel').classList.remove('hidden');await loadAdmin()}
+ }catch(e){msg('status','No se pudo verificar el rol de administrador: '+e.message,true)}
+}
+function dailyStartUTC(){
+ // Medianoche de Caracas (UTC-4 durante todo el año).
+ const day=todayVE();return day+'T04:00:00.000Z';
+}
+async function loadAdmin(){
+ if(!isAdmin)return;
+ try{
+  await loadProducts();
+  const day=todayVE();
+  const rows=await api('/rest/v1/sales?select=created_at,product_id,quantity,total_usd,total_bs,payment_method&created_at=gte.'+encodeURIComponent(dailyStartUTC())+'&order=created_at.asc&limit=10000');
+  const methods=['Dólares en efectivo','Bolívares en efectivo','Pago móvil','Tarjeta'];
+  const totals=Object.fromEntries(methods.map(m=>[m,{usd:0,bs:0,count:0}]));
+  let beers=0,allUSD=0;
+  for(const r of rows){
+   const method=totals[r.payment_method];if(method){method.usd+=Number(r.total_usd)||0;method.bs+=Number(r.total_bs)||0;method.count++}
+   allUSD+=Number(r.total_usd)||0;
+   const rule=RULES[Number(r.product_id)];
+   if(Number(r.product_id)===2)beers+=Number(r.quantity)||0;
+   else if(rule&&rule.stockId===2)beers+=(Number(r.quantity)||0)*rule.units;
+  }
+  const root=$('dailySummary');root.replaceChildren();
+  const heading=document.createElement('p');heading.textContent='Fecha: '+day+' | Total: $'+fmt(allUSD)+' | Cervezas vendidas: '+beers;root.append(heading);
+  for(const m of methods){const t=totals[m],d=document.createElement('div');d.className='sale';d.textContent=m+': $'+fmt(t.usd)+(m==='Dólares en efectivo'?'':' | Bs '+fmt(t.bs))+' ('+t.count+' ventas)';root.append(d)}
+  const inv=$('inventorySummary');inv.replaceChildren();
+  const sel=$('adminProduct'),old=sel.value;sel.replaceChildren();
+  const componentIds=new Set([3,17,18,19,20,15,8]);
+  for(const p of products.filter(x=>!componentIds.has(Number(x.id)))){
+   const d=document.createElement('div');d.className='sale';d.textContent=p.name+': '+(p.stock===null?'Sin stock configurado':p.stock)+' unidades';inv.append(d);
+   const o=document.createElement('option');o.value=p.id;o.textContent=p.name+' (ID '+p.id+')';sel.append(o);
+  }
+  if([...sel.options].some(o=>o.value===old))sel.value=old;
+  msg('adminMsg','Resumen cargado. Las cifras en USD son equivalentes de ventas; los bolívares corresponden a los montos registrados.');
+ }catch(e){msg('adminMsg','Error al consultar resumen: '+e.message,true)}
+}
+async function saveInventory(){
+ if(!isAdmin)return;
+ const id=Number($('adminProduct').value),qty=Number($('inventoryQty').value),mode=$('inventoryMode').value;
+ if(!Number.isInteger(qty)||qty<0||!id){msg('inventoryMsg','Introduce una cantidad entera no negativa.',true);return}
+ const p=products.find(x=>Number(x.id)===id);if(!p||p.stock===null){msg('inventoryMsg','Producto sin inventario configurado.',true);return}
+ const previous=Number(p.stock),next=mode==='add'?previous+qty:qty;
+ if(!Number.isSafeInteger(next)||next<0){msg('inventoryMsg','Cantidad fuera de rango.',true);return}
+ if(!confirm('¿Confirmas '+(mode==='add'?'agregar '+qty+' unidades a ':'establecer ')+p.name+'? Existencia anterior: '+previous+'. Nueva: '+next+'.'))return;
+ $('inventorySave').disabled=true;
+ try{
+  // Actualización condicional para no sobrescribir cambios simultáneos.
+  const updated=await api('/rest/v1/products?id=eq.'+id+'&stock=eq.'+previous,'PATCH',{stock:next});
+  // PostgREST devuelve null sin Prefer:return=representation. Verificar mediante lectura.
+  const verify=await api('/rest/v1/products?select=stock&id=eq.'+id);
+  if(!verify.length||Number(verify[0].stock)!==next)throw Error('No se confirmó el cambio. Revisa permisos RLS o modificaciones simultáneas.');
+  msg('inventoryMsg','Inventario actualizado: '+p.name+' = '+next+' unidades.');
+  $('inventoryQty').value='';await loadAdmin();calculate();
+ }catch(e){msg('inventoryMsg','No se pudo confirmar el ajuste: '+e.message,true)}
+ finally{$('inventorySave').disabled=false}
 }
 async function loadProducts(){
  $("sell").disabled=true;
@@ -165,8 +216,8 @@ async function loadSales(){
 }
 $("enter").onclick=login;$("sell").onclick=sell;$("refresh").onclick=loadSales;
 $("product").onchange=calculate;$("qty").oninput=calculate;$("method").onchange=calculate;
-$("fetchRate").onclick=fetchRate;$("saveRate").onclick=saveManual;
-$("logout").onclick=()=>{token="";products=[];$("app").classList.add("hidden");$("login").classList.remove("hidden");msg("loginMsg","Sesión cerrada.")};
+$("adminRefresh").onclick=loadAdmin;$("inventorySave").onclick=saveInventory;$("fetchRate").onclick=fetchRate;$("saveRate").onclick=saveManual;
+$("logout").onclick=()=>{token="";products=[];isAdmin=false;$("adminPanel").classList.add("hidden");$("app").classList.add("hidden");$("login").classList.remove("hidden");msg("loginMsg","Sesión cerrada.")};
 try{const saved=JSON.parse(localStorage.getItem("botalon_rate")||"null");if(saved&&Number.isFinite(saved.rate)&&saved.rate>0&&validDate(saved.date)&&saved.date<=todayVE())rateInfo=saved}catch{}
 $("manualDate").value=todayVE();renderRate();$("status").textContent="Configuración lista. La consulta automática BCV requiere configurar un endpoint verificado.";
 </script></body></html>
